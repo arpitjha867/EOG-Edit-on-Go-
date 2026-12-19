@@ -1,0 +1,9 @@
+.venv/
+.venv_swiftedit/
+venv/
+cv_env/
+__pycache__/
+*.pyc
+swiftedit_weights/
+swiftedit_weights.tar.gz*
+result_*.png

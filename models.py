@@ -16,6 +16,10 @@ from src.attention_processor import AttnProcessor2_0 as AttnProcessor
 from src.attention_processor import IPAttnProcessor2_0 as IPAttnProcessor
 from src.mask_attention_processor import IPAttnProcessor2_0WithIPMaskController
 
+def resolve_dtype(dtype):
+    return {"fp16": torch.float16, "bf16": torch.bfloat16}.get(dtype, torch.float32)
+
+
 def tokenize_captions(tokenizer, captions):
     inputs = tokenizer(
         captions,
@@ -58,30 +62,25 @@ class InverseModel:
         pretrained_model_name_path, 
         model_name="stabilityai/sd-turbo",
         dtype="fp32",
-        device="cuda"
+        device="cpu"
     ):
-        if dtype == "fp16":
-            self.weight_dtype = torch.float16
-        elif dtype == "bf16":
-            self.weight_dtype = torch.bfloat16
-        else:
-            self.weight_dtype = torch.float32
+        self.weight_dtype = resolve_dtype(dtype)
 
         self.device = device
         self.model_name = model_name
         self.noise_scheduler = DDPMScheduler.from_pretrained(self.model_name, subfolder="scheduler")
-        self.vae = AutoencoderKL.from_pretrained(self.model_name, subfolder="vae").to(
-            self.device, dtype=torch.float32
-        )
+        self.vae = AutoencoderKL.from_pretrained(
+            self.model_name, subfolder="vae", low_cpu_mem_usage=True
+        ).to(self.device, dtype=torch.float32)
 
         self.unet_inverse = UNet2DConditionModel.from_pretrained(
-            pretrained_model_name_path, subfolder="unet_ema"
+            pretrained_model_name_path, subfolder="unet_ema", low_cpu_mem_usage=True
         ).to(self.device, dtype=self.weight_dtype)
 
         self.unet_inverse.eval()
         self.tokenizer = AutoTokenizer.from_pretrained(self.model_name, subfolder="tokenizer")
         self.text_encoder = CLIPTextModel.from_pretrained(
-            self.model_name, subfolder="text_encoder"
+            self.model_name, subfolder="text_encoder", low_cpu_mem_usage=True
         ).to(self.device, dtype=self.weight_dtype)
 
         T = torch.ones((1,), dtype=torch.int64, device=self.device)
@@ -99,22 +98,27 @@ class AuxiliaryModel:
     """
     def __init__(
         self,
-        model_name="stabilityai/stable-diffusion-2-1-base",
+        model_name="Manojb/stable-diffusion-2-1-base",
         image_encoder_path="h94/IP-Adapter",
-        device="cuda",
+        device="cpu",
+        dtype="fp32",
     ):
         self.device = device
+        self.dtype = resolve_dtype(dtype)
         self.noise_scheduler = DDPMScheduler.from_pretrained(model_name, subfolder="scheduler")
-        self.vae = AutoencoderKL.from_pretrained(model_name, subfolder="vae").to(self.device)
+        # VAE stays fp32: gen_img decodes in fp32.
+        self.vae = AutoencoderKL.from_pretrained(
+            model_name, subfolder="vae", low_cpu_mem_usage=True
+        ).to(self.device)
 
         self.tokenizer = AutoTokenizer.from_pretrained(model_name, subfolder="tokenizer")
-        self.text_encoder = CLIPTextModel.from_pretrained(model_name, subfolder="text_encoder").to(
-            self.device, dtype=torch.float32
-        )
+        self.text_encoder = CLIPTextModel.from_pretrained(
+            model_name, subfolder="text_encoder", low_cpu_mem_usage=True
+        ).to(self.device, dtype=self.dtype)
 
         self.image_encoder = CLIPVisionModelWithProjection.from_pretrained(
-            image_encoder_path, subfolder="models/image_encoder"
-        ).to(device, dtype=torch.float32)
+            image_encoder_path, subfolder="models/image_encoder", low_cpu_mem_usage=True
+        ).to(device, dtype=self.dtype)
         self.image_encoder.requires_grad_(False)
 
         self.clip_image_processor = CLIPImageProcessor()
@@ -129,14 +133,15 @@ class IPSBV2Model(torch.nn.Module):
         pretrained_model_name_path,
         ip_model_path,
         aux_model,
-        device="cuda",
+        device="cpu",
         with_ip_mask_controller=False,
     ):
         super().__init__()
         self.device = device
+        self.dtype = aux_model.dtype
         self.unet = UNet2DConditionModel.from_pretrained(
-            pretrained_model_name_path
-        ).to(self.device)
+            pretrained_model_name_path, low_cpu_mem_usage=True
+        ).to(self.device, dtype=self.dtype)
         self.unet.eval()
         self.aux_model = aux_model
 
@@ -149,7 +154,7 @@ class IPSBV2Model(torch.nn.Module):
             cross_attention_dim=self.unet.config.cross_attention_dim,
             clip_embeddings_dim=self.aux_model.image_encoder.config.projection_dim,
             clip_extra_context_tokens=4,
-        ).to(self.device)
+        ).to(self.device, dtype=self.dtype)
 
         self.with_ip_mask_controller = with_ip_mask_controller
 
@@ -169,7 +174,7 @@ class IPSBV2Model(torch.nn.Module):
                 block_id = int(name[len("down_blocks.")])
                 hidden_size = self.unet.config.block_out_channels[block_id]
             if cross_attention_dim is None:
-                attn_procs[name] = AttnProcessor().to(device)
+                attn_procs[name] = AttnProcessor().to(device, dtype=self.dtype)
             else:
                 # this is for cross-attention
                 layer_name = name.split(".processor")[0]
@@ -180,11 +185,11 @@ class IPSBV2Model(torch.nn.Module):
                 if self.with_ip_mask_controller:
                     attn_procs[name] = IPAttnProcessor2_0WithIPMaskController(
                         hidden_size=hidden_size, cross_attention_dim=cross_attention_dim
-                    ).to(device)
+                    ).to(device, dtype=self.dtype)
                 else:
                     attn_procs[name] = IPAttnProcessor(
                         hidden_size=hidden_size, cross_attention_dim=cross_attention_dim
-                    ).to(device)
+                    ).to(device, dtype=self.dtype)
                 attn_procs[name].load_state_dict(weights)
 
         self.unet.set_attn_processor(attn_procs)
@@ -196,7 +201,7 @@ class IPSBV2Model(torch.nn.Module):
         self.sigma_t = ((1 - alphas_cumprod[self.timestep]) ** 0.5).view(-1, 1, 1, 1)
         del alphas_cumprod
 
-        self.load_state_dict(torch.load(ip_model_path))
+        self.load_state_dict(torch.load(ip_model_path, map_location="cpu", mmap=True))
         # self.load_ip_adapter(path_ckpt_ip)
 
     def load_ip_adapter(self, path_ckpt_ip):
@@ -224,10 +229,10 @@ class IPSBV2Model(torch.nn.Module):
                 images=pil_image, return_tensors="pt"
             ).pixel_values
             clip_image_embeds = self.aux_model.image_encoder(
-                clip_image.to(self.device, dtype=torch.float32)
+                clip_image.to(self.device, dtype=self.dtype)
             ).image_embeds
         else:
-            clip_image_embeds = clip_image_embeds.to(self.device, dtype=torch.float32)
+            clip_image_embeds = clip_image_embeds.to(self.device, dtype=self.dtype)
         image_prompt_embeds = self.image_proj_model(clip_image_embeds)
         return image_prompt_embeds
 
@@ -276,7 +281,7 @@ class IPSBV2Model(torch.nn.Module):
 
         # Feed inverted noise to ip-unet generation
         noise = torch.cat([noise] * num_samples, dim=0)
-        model_pred = self.unet(noise, self.timestep, prompt_embeds).sample
+        model_pred = self.unet(noise.to(self.dtype), self.timestep, prompt_embeds).sample
 
         if model_pred.shape[1] == noise.shape[1] * 2:
             model_pred, _ = torch.split(model_pred, noise.shape[1], dim=1)
