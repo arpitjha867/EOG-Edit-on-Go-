@@ -58,12 +58,12 @@ class InverseModel:
         pretrained_model_name_path, 
         model_name="stabilityai/sd-turbo",
         dtype="fp32",
-        device="cuda"
+        device="cpu"
     ):
         if dtype == "fp16":
-            self.weight_dtype = torch.float16
+            self.weight_dtype = torch.float32
         elif dtype == "bf16":
-            self.weight_dtype = torch.bfloat16
+            self.weight_dtype = torch.bfloat32
         else:
             self.weight_dtype = torch.float32
 
@@ -99,9 +99,9 @@ class AuxiliaryModel:
     """
     def __init__(
         self,
-        model_name="stabilityai/stable-diffusion-2-1-base",
+        model_name="Manojb/stable-diffusion-2-1-base",
         image_encoder_path="h94/IP-Adapter",
-        device="cuda",
+        device="cpu",
     ):
         self.device = device
         self.noise_scheduler = DDPMScheduler.from_pretrained(model_name, subfolder="scheduler")
@@ -129,7 +129,7 @@ class IPSBV2Model(torch.nn.Module):
         pretrained_model_name_path,
         ip_model_path,
         aux_model,
-        device="cuda",
+        device="cpu",
         with_ip_mask_controller=False,
     ):
         super().__init__()
@@ -196,7 +196,7 @@ class IPSBV2Model(torch.nn.Module):
         self.sigma_t = ((1 - alphas_cumprod[self.timestep]) ** 0.5).view(-1, 1, 1, 1)
         del alphas_cumprod
 
-        self.load_state_dict(torch.load(ip_model_path))
+        self.load_state_dict(torch.load(ip_model_path, map_location="cpu"))
         # self.load_ip_adapter(path_ckpt_ip)
 
     def load_ip_adapter(self, path_ckpt_ip):

@@ -42,13 +42,13 @@ def edit_image(
             + src_p: Source Prompt that describes source image (could leave it empty).
             + edit_p: Edit Prompt that describes your desired changes.
     """
-    mid_timestep = torch.ones((1,), dtype=torch.int64, device="cuda") * 500
-    final_timestep = torch.ones((1,), dtype=torch.int64, device="cuda") * 999
+    mid_timestep = torch.ones((1,), dtype=torch.int64, device="cpu") * 500
+    final_timestep = torch.ones((1,), dtype=torch.int64, device="cpu") * 999
 
     # Input Image
     pil_img_cond = Image.open(img_path).resize((512, 512))
 
-    processed_image = to_tensor(pil_img_cond).unsqueeze(0).to("cuda") * 2 - 1
+    processed_image = to_tensor(pil_img_cond).unsqueeze(0).to("cpu") * 2 - 1
 
     # Predict inverted noise
     latents = inverse_model.vae.encode(
@@ -57,21 +57,21 @@ def edit_image(
     latents = latents * inverse_model.vae.config.scaling_factor
     dub_latents = torch.cat([latents] * 2, dim=0)
 
-    input_id = tokenize_captions(inverse_model.tokenizer, [src_p, edit_p]).to("cuda")
+    input_id = tokenize_captions(inverse_model.tokenizer, [src_p, edit_p]).to("cpu")
     encoder_hidden_state = inverse_model.text_encoder(input_id)[0].to(
         dtype=inverse_model.weight_dtype
     )
 
     predict_inverted_code = inverse_model.unet_inverse(
         dub_latents, mid_timestep, encoder_hidden_state
-    ).sample.to("cuda", dtype=inverse_model.weight_dtype)
+    ).sample.to("cpu", dtype=inverse_model.weight_dtype)
 
     # Estimate editing mask
     inverted_noise_1, inverted_noise_2 = predict_inverted_code.chunk(2)
     subed = (inverted_noise_1 - inverted_noise_2).abs_().mean(dim=[0, 1])
     max_v = (subed.mean() * clamp_rate).item()
     mask12 = subed.clamp(0, max_v) / max_v
-    mask12 = mask12.detach().cpu().apply_(lambda pix: to_binary(pix, mask_threshold)).to("cuda")
+    mask12 = mask12.detach().cpu().apply_(lambda pix: to_binary(pix, mask_threshold)).to("cpu")
 
     # Edit images
     input_sb = ip_sb_model.alpha_t * latents + ip_sb_model.sigma_t * inverted_noise_1
