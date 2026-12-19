@@ -142,7 +142,7 @@ if __name__ == "__main__":
 
     img_path = "./assets/imgs_demo/woman_face.jpg"
     src_p = "woman"
-    edit_p = "Taylor Swift"
+    edit_p = "Make the woman smile"
 
     # img_path = "./assets/imgs_demo/02.jpg"
     # src_p = "dog"
@@ -151,4 +151,4 @@ if __name__ == "__main__":
     start_time = time.time()
     result = edit_image(img_path, src_p, edit_p)
     print(f"Edit {src_p}->{edit_p} in {time.time()-start_time}")
-    save_image(result, f"result_{src_p}->{edit_p}.png")
+    save_image(result, f"result_{src_p}_to_{edit_p}.png".replace(" ", "_"))
