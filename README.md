@@ -1,3 +1,42 @@
+# EOG (Edit on Go): personal clone of SwiftEdit
+
+> **Disclaimer:** This repository is **my own clone** of
+> [Qualcomm-AI-research/SwiftEdit](https://github.com/Qualcomm-AI-research/SwiftEdit),
+> the official implementation of the CVPR 2025 paper *SwiftEdit: Lightning Fast Text-guided Image Editing via One-step Diffusion*.
+> All credit for the model, method and original code goes to the paper's authors and Qualcomm Technologies, Inc.
+> I am not affiliated with them. The original code is licensed under BSD-3-Clause-Clear (see [LICENSE](LICENSE)), and the licence and copyright notice are kept unchanged.
+
+## Branches
+
+| Branch | Contents |
+|---|---|
+| `main` | The **original, unmodified** upstream code and README. |
+| `low-memory` | My modified version (this README), for running on a low-end laptop. |
+
+To see exactly what I changed: `git diff main low-memory`.
+
+## What I changed (`low-memory` branch)
+
+Goal: run inference on an 8 GB RAM, CPU-only laptop.
+
+- CUDA to CPU (`cuda` replaced by `cpu`, `map_location="cpu"`).
+- Two-stage inference in `infer.py`: the inversion model is freed before the generator is loaded, which lowers peak RAM.
+- `low_cpu_mem_usage=True` when loading models, and `torch.load(..., mmap=True)` for the 3.3 GB `ip_adapter.bin`.
+- Optional `DTYPE` in `infer.py` (`"fp32"` default, `"bf16"` to reduce memory). `bf16` is **untested** and may be slower on CPUs without native bf16.
+- Fixed the `fp16` / `bf16` dtype mapping in `models.py`.
+- Windows-safe output filename (`result_<src>_to_<edit>.png`).
+- Added `.gitignore` and [INFERENCE_GUIDE.md](INFERENCE_GUIDE.md), a short explanation of how inference works.
+
+## Important notes
+
+- **Slow on CPU:** about 455 s per edit on my laptop, compared with about 0.23 s on a GPU in the paper.
+- **Weights are not included.** Download them from the upstream release (see "Checkpoints" below) and extract them into `swiftedit_weights/`.
+- Virtual environments, caches and result images are git-ignored.
+- Other models (Stable Diffusion 2.1 base, SD-Turbo, IP-Adapter image encoder) are downloaded automatically from Hugging Face on first run and cached in `~/.cache/huggingface`.
+- `AuxiliaryModel` uses the `Manojb/stable-diffusion-2-1-base` mirror of SD 2.1 base.
+
+---
+
 # [CVPR25]⚡SwiftEdit: Lightning Fast Text-guided Image Editing via One-step Diffusion
 <div align="center">
   <a href="https://swift-edit.github.io/"><img src="https://img.shields.io/static/v1?label=Project Page&message=Website&color=blue&logo=github-pages"></a> &ensp;
